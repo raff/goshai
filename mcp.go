@@ -149,9 +149,14 @@ func mcpRunner(session *mcp.ClientSession, fullName, toolName string) func(conte
 		fmt.Fprintf(os.Stderr, "mcp: %s %s\n", fullName, arguments)
 		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: json.RawMessage(arguments)})
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "mcp: %s request failed: %v\n", fullName, err)
 			return fmt.Sprintf("error: %v", err)
 		}
-		return formatMCPResult(res)
+		out := formatMCPResult(res)
+		if res.IsError {
+			fmt.Fprintf(os.Stderr, "mcp: %s tool %s\n", fullName, out)
+		}
+		return out
 	}
 }
 

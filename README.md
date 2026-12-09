@@ -451,7 +451,7 @@ goshai -mcp github "list my open pull requests"
 goshai -mcp github,jira               # REPL with tools from both
 ```
 
-Only the named servers are contacted. Tools are exposed as `server__tool`, and each call is printed to stderr. Replies are not streamed. `-mcp` does not enable the shell tool unless `-H` is also given.
+Only the named servers are contacted. Tools are exposed as `server__tool`, and each call, plus any error it returns, is printed to stderr. Replies are not streamed. `-mcp` does not enable the shell tool unless `-H` is also given.
 
 **⚠️ Warning:** tool calls run with no confirmation, including ones that change or delete data. With `-H` as well, text returned by a server could steer the model into running shell commands.
 
