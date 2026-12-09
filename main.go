@@ -177,6 +177,7 @@ func main() {
 		verbose        bool
 		stats          bool
 		harness        bool
+		mcpNames       multiFlag
 	)
 
 	// Pre-scan for -e so LoadConfig can select the right environment
@@ -241,6 +242,8 @@ func main() {
 	flag.BoolVar(&harness, "H", false, "harness mode: interactive REPL where the model can execute shell commands (DANGEROUS: no confirmation)")
 	flag.BoolVar(&harness, "harness", false, "harness mode: interactive REPL where the model can execute shell commands (DANGEROUS: no confirmation)")
 
+	flag.Var(&mcpNames, "mcp", "MCP server(s) from mcp.yaml to offer as tools (comma-separated, repeatable)")
+
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: goshai [flags] [prompt...]\n\n")
 		fmt.Fprintf(os.Stderr, "Flags:\n")
@@ -268,9 +271,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  -S, -sessions       list available sessions\n")
 		fmt.Fprintf(os.Stderr, "  -G, -gen-prompt     generate reusable prompt from session history\n")
 		fmt.Fprintf(os.Stderr, "  -H, -harness        harness mode: interactive REPL, model can run shell commands (DANGEROUS)\n")
+		fmt.Fprintf(os.Stderr, "  -mcp <names>        use tools from MCP servers in mcp.yaml (comma-separated, no confirmation)\n")
 		fmt.Fprintf(os.Stderr, "\nCurrent configuration:\n")
 		fmt.Fprintf(os.Stderr, "  config:  %s\n", configFilePath(dir, "config.yaml"))
 		fmt.Fprintf(os.Stderr, "  prompts: %s\n", configFilePath(dir, "prompts.yaml"))
+		fmt.Fprintf(os.Stderr, "  mcp:     %s\n", configFilePath(dir, "mcp.yaml"))
 		if earlyEnv != "" {
 			fmt.Fprintf(os.Stderr, "  env:     %s\n", earlyEnv)
 		}
@@ -601,8 +606,19 @@ func main() {
 
 	opts := ChatOptions{Think: thinking, ThinkingBudget: thinkingBudget, Stats: stats}
 
+	var tools []Tool
+	if len(mcpNames) > 0 {
+		tools, err = ConnectMCPTools(context.Background(), strings.Split(strings.Join(mcpNames, ","), ","))
+		if err != nil {
+			log.Fatal("mcp error: ", err)
+		}
+	}
 	if harness {
-		if err := RunHarness(context.Background(), client, model, messages, opts, saveAs, repl); err != nil {
+		tools = append([]Tool{shellTool}, tools...)
+	}
+
+	if len(tools) > 0 {
+		if err := RunHarness(context.Background(), client, model, messages, opts, tools, saveAs, repl); err != nil {
 			log.Fatal(err)
 		}
 		return

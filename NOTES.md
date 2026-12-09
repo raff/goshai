@@ -11,7 +11,8 @@ goshai/
 ├── prompt.go    — BuildMessages: assembles API messages; handles text files, images, and @filename inline refs
 ├── session.go   — session load/save/list/rename, stored in ~/.config/goshai/sessions/
 ├── chat.go      — plain chat REPL / one-shot turn (no tools)
-└── harness.go   — harness mode: same REPL/one-shot shape, but the model can call a shell tool
+├── harness.go   — tool loop (harness mode and MCP): same REPL/one-shot shape, with tool calls
+└── mcp.go       — mcp.yaml loading and MCP server tools
 ```
 
 ### `config.go`
@@ -98,7 +99,7 @@ Session files intentionally store the full API conversation so follow-up turns c
 9. Computes `hasInitialPrompt` (files or a resolved user prompt) and `interactiveStdin` (`os.Stdin.Stat()` reports a char device). With neither a prompt nor a terminal there's nothing to do, so it prints usage and exits. `repl := !hasInitialPrompt && interactiveStdin` — the REPL only runs when nothing was supplied up front and more input can be read from a terminal; a prompt given via args or piped stdin always means exactly one answer
 10. Assembles messages: loads named session history if `-s` given; with no session and no initial prompt, seeds only the system message (leaving the trailing user message for the REPL loop to fill in); otherwise builds fresh via `BuildMessages`
 11. Creates a `Client` with `NewClient(serverURL, token)` and a `ChatOptions` from the merged `thinking` / `thinkingBudget` values
-12. If `-H`/`-harness`: calls `RunHarness(ctx, client, model, messages, opts, saveAs, repl)`
+12. If `-H`/`-harness` or `-mcp`: collects the tools and calls `RunHarness(ctx, client, model, messages, opts, tools, saveAs, repl)`
 13. Otherwise: calls `RunChat(ctx, client, model, messages, opts, saveAs, repl, noStream)`
 
 Both `RunChat` and `RunHarness` handle streaming/non-streaming, printing, and session saving themselves — `main.go` no longer does the response loop inline.
@@ -114,20 +115,24 @@ Both `RunChat` and `RunHarness` handle streaming/non-streaming, printing, and se
 
 ### `harness.go`
 
-`RunHarness(ctx, client, model, messages, opts, saveAs, repl)` implements the harness loop, structured the same way as `RunChat` above but with tool support:
+`RunHarness(ctx, client, model, messages, opts, tools, saveAs, repl)` implements the tool loop, structured the same way as `RunChat` above but with tool support:
 
-1. Sets `opts.Tools = []ToolDef{shellTool}` — a single function tool named `sh` that takes a `command` string parameter
+1. Sets `opts.Tools` from `tools`, a list of `Tool` (definition + `Run` function): `shellTool` (named `sh`, takes a `command` string) with `-H`, plus MCP tools with `-mcp`
 2. If `messages` already ends with an unanswered user message, processes that turn before reading from stdin; otherwise, when `repl` is true, prints `"> "` and waits
 3. When `repl` is true, reads a line from stdin as the next user message (blank lines are ignored)
 4. Inner loop: calls `client.ChatCompletionRaw`, appends the assistant reply to history
    - If the reply has no `ToolCalls`, prints the content, optionally prints stats via the same `printStats` helper `main.go` uses, and breaks out
-   - Otherwise, for each tool call: parses `{"command": "..."}` from the arguments JSON, runs it with `exec.Command("/bin/sh", "-c", command)`, prints `$ <command>` and the combined output, and appends a `tool`-role message with `exit <code>\n<output>` as content before looping back to call the model again
+   - Otherwise, for each tool call: `runTool` dispatches by name and appends the result as a `tool`-role message. `sh` parses `{"command": "..."}`, runs it with `exec.Command("/bin/sh", "-c", command)`, prints `$ <command>` and the combined output, and returns `exit <code>\n<output>`; then the model is called again
 5. Saves the session (if `saveAs` is set) after each tool-call round and after each completed turn
 6. If `repl` is false, returns immediately after that one turn's inner loop completes; otherwise prints `"> "` and loops back to read the next line
 
 Non-streaming only: tool calls need a complete response to parse, so harness mode does not use `ChatCompletionStream` regardless of the `-n` flag.
 
 **Security note:** the `sh` tool executes whatever command the model requests with no confirmation step and the permissions of the invoking user — this is intentional (matches the harness pattern of e.g. Claude Code's own bash tool) but is only ever active when `-H`/`-harness` is explicitly passed.
+
+### `mcp.go`
+
+Uses the official `github.com/modelcontextprotocol/go-sdk` over Streamable HTTP; the SDK negotiates both the stateless (2026-07-28) and older protocol versions. Servers live in `mcp.yaml`, separate from `config.yaml` so its save paths don't have to round-trip them. `ConnectMCPTools` connects to each server named by `-mcp` (any failure is fatal), lists its tools and wraps them as `Tool`s named `server__tool`, sanitized to OpenAI's function-name rules. Configured headers are added by a custom `RoundTripper`.
 
 ## OpenAI API notes
 

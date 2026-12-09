@@ -152,6 +152,7 @@ Flags:
   -S, -sessions       list available sessions
   -G, -gen-prompt     generate reusable prompt from session history
   -H, -harness        harness mode: interactive REPL, model can run shell commands (DANGEROUS)
+  -mcp <names>        use tools from MCP servers in mcp.yaml (comma-separated, no confirmation)
 
 Current configuration:
   config:  /path/to/config.yaml
@@ -432,6 +433,30 @@ While in a REPL (either mode), a line starting with `/` is treated as a command 
 
 Harness mode uses the OpenAI Chat Completions "tools" (function-calling) mechanism — `tool_calls` on the assistant message and `tool` role messages carrying the result — rather than a separate stateful API, so it works with any OpenAI-compatible server that supports function calling. It always uses non-streaming requests internally so tool calls can be parsed from a complete response.
 
+## MCP servers
+
+`-mcp` offers the tools of remote MCP servers (Streamable HTTP) to the model. Define them in `mcp.yaml`, in the same directory as `config.yaml`:
+
+```yaml
+github:
+  url: https://example.com/mcp
+  headers:                              # optional
+    Authorization: Bearer ${GITHUB_TOKEN}
+```
+
+`url` and header values expand environment variables.
+
+```bash
+goshai -mcp github "list my open pull requests"
+goshai -mcp github,jira               # REPL with tools from both
+```
+
+Only the named servers are contacted. Tools are exposed as `server__tool`, and each call is printed to stderr. Replies are not streamed. `-mcp` does not enable the shell tool unless `-H` is also given.
+
+**⚠️ Warning:** tool calls run with no confirmation, including ones that change or delete data. With `-H` as well, text returned by a server could steer the model into running shell commands.
+
+Not supported: local (stdio) servers, OAuth login, MCP resources and prompts. Non-text results are omitted.
+
 ## Implementation notes
 
 See [NOTES.md](NOTES.md) for internals: module structure, per-file design notes, and API notes (file context strategies, content part types).
@@ -439,3 +464,4 @@ See [NOTES.md](NOTES.md) for internals: module structure, per-file design notes,
 ## Dependencies
 
 - [`gopkg.in/yaml.v3`](https://pkg.go.dev/gopkg.in/yaml.v3) — YAML config parsing
+- [`github.com/modelcontextprotocol/go-sdk`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk) — MCP client

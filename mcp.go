@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gopkg.in/yaml.v3"
+)
+
+// MCPServer is one remote server entry in mcp.yaml.
+type MCPServer struct {
+	URL     string            `yaml:"url"`
+	Headers map[string]string `yaml:"headers"`
+}
+
+// LoadMCPServers reads mcp.yaml (name → server). A missing file is not an error.
+func LoadMCPServers() (map[string]MCPServer, error) {
+	dir, err := configDir()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "mcp.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var servers map[string]MCPServer
+	if err := yaml.Unmarshal(data, &servers); err != nil {
+		return nil, fmt.Errorf("mcp.yaml: %w", err)
+	}
+	return servers, nil
+}
+
+// headerTransport adds the configured headers to every request. The SDK only
+// follows same-origin redirects, so they are not sent to another host.
+type headerTransport map[string]string
+
+func (h headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	for k, v := range h {
+		req.Header.Set(k, os.ExpandEnv(v))
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// invalidToolChars matches characters not allowed in an OpenAI function name.
+var invalidToolChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// mcpToolName builds the "server__tool" name offered to the model.
+func mcpToolName(server, tool string) string {
+	name := invalidToolChars.ReplaceAllString(server+"__"+tool, "_")
+	return name[:min(len(name), 64)]
+}
+
+// ConnectMCPTools connects to each named server and returns its tools. Sessions
+// stay open for the life of the process.
+func ConnectMCPTools(ctx context.Context, names []string) ([]Tool, error) {
+	servers, err := LoadMCPServers()
+	if err != nil {
+		return nil, err
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "goshai", Version: "0.1.0"}, nil)
+	var tools []Tool
+	seen := map[string]bool{}
+
+	for _, name := range names {
+		server, ok := servers[name]
+		if !ok {
+			return nil, fmt.Errorf("server %q not found in mcp.yaml", name)
+		}
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             os.ExpandEnv(server.URL),
+			HTTPClient:           &http.Client{Transport: headerTransport(server.Headers)},
+			DisableStandaloneSSE: true, // we never need server-initiated messages
+		}, nil)
+		if err != nil {
+			return nil, fmt.Errorf("server %q: %w", name, err)
+		}
+
+		for t, err := range session.Tools(ctx, nil) {
+			if err != nil {
+				return nil, fmt.Errorf("server %q: list tools: %w", name, err)
+			}
+			fullName := mcpToolName(name, t.Name)
+			if seen[fullName] {
+				return nil, fmt.Errorf("server %q: duplicate tool name %q", name, fullName)
+			}
+			seen[fullName] = true
+
+			schema, err := json.Marshal(t.InputSchema)
+			if err != nil {
+				return nil, fmt.Errorf("server %q: tool %q schema: %w", name, t.Name, err)
+			}
+			tools = append(tools, Tool{
+				Def: ToolDef{
+					Type:     "function",
+					Function: ToolFunctionDef{Name: fullName, Description: t.Description, Parameters: schema},
+				},
+				Run: mcpRunner(session, fullName, t.Name),
+			})
+		}
+	}
+	return tools, nil
+}
+
+func mcpRunner(session *mcp.ClientSession, fullName, toolName string) func(context.Context, string) string {
+	return func(ctx context.Context, arguments string) string {
+		if strings.TrimSpace(arguments) == "" {
+			arguments = "{}"
+		}
+		if !json.Valid([]byte(arguments)) {
+			return "error: invalid arguments: not valid JSON"
+		}
+		fmt.Fprintf(os.Stderr, "mcp: %s %s\n", fullName, arguments)
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: json.RawMessage(arguments)})
+		if err != nil {
+			return fmt.Sprintf("error: %v", err)
+		}
+		return formatMCPResult(res)
+	}
+}
+
+// formatMCPResult flattens a tool result into the text of a "tool" message.
+func formatMCPResult(res *mcp.CallToolResult) string {
+	var parts []string
+	for _, c := range res.Content {
+		if text, ok := c.(*mcp.TextContent); ok {
+			parts = append(parts, text.Text)
+		} else {
+			// ponytail: images, audio and resources are dropped; forward them if a server needs it.
+			parts = append(parts, "[non-text content omitted]")
+		}
+	}
+	if len(parts) == 0 && res.StructuredContent != nil {
+		if data, err := json.Marshal(res.StructuredContent); err == nil {
+			parts = append(parts, string(data))
+		}
+	}
+	out := strings.Join(parts, "\n")
+	if res.IsError {
+		return "error: " + out
+	}
+	return out
+}

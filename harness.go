@@ -11,9 +11,27 @@ import (
 	"time"
 )
 
-// shellTool is the single tool offered to the model in harness mode: run a shell
-// command on the local machine and get back its combined output and exit code.
-var shellTool = ToolDef{
+// Tool is a function offered to the model, with the code that executes it.
+// Run receives the raw JSON arguments and returns the result sent back.
+type Tool struct {
+	Def ToolDef
+	Run func(ctx context.Context, arguments string) string
+}
+
+// runTool executes the named tool.
+func runTool(ctx context.Context, tools []Tool, name, arguments string) string {
+	for _, t := range tools {
+		if t.Def.Function.Name == name {
+			return t.Run(ctx, arguments)
+		}
+	}
+	return fmt.Sprintf("error: unknown tool %q", name)
+}
+
+// shellTool runs a shell command on the local machine (harness mode).
+var shellTool = Tool{Def: shellToolDef, Run: runShellCall}
+
+var shellToolDef = ToolDef{
 	Type: "function",
 	Function: ToolFunctionDef{
 		Name:        "sh",
@@ -36,6 +54,18 @@ type shellArgs struct {
 	Command string `json:"command"`
 }
 
+// runShellCall parses the "sh" arguments, then echoes and runs the command.
+func runShellCall(_ context.Context, arguments string) string {
+	var args shellArgs
+	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+		return fmt.Sprintf("error: invalid arguments: %v", err)
+	}
+	fmt.Printf("$ %s\n", args.Command)
+	result := runShellTool(args.Command)
+	fmt.Print(result)
+	return result
+}
+
 // runShellTool executes a shell command and formats the result the way the model expects it back.
 func runShellTool(command string) string {
 	cmd := exec.Command("/bin/sh", "-c", command)
@@ -51,8 +81,8 @@ func runShellTool(command string) string {
 	return fmt.Sprintf("exit %d\n%s", exitCode, output)
 }
 
-// RunHarness runs the harness loop, in which the model can call the "sh" tool to
-// execute shell commands on the local machine, observe their output, and continue
+// RunHarness runs the tool loop, in which the model can call the given tools
+// (the "sh" shell tool and/or MCP server tools), observe their output, and continue
 // reasoning until it produces a plain-text reply. When repl is true, it then reads
 // additional turns from stdin, REPL-style; otherwise it answers the pending turn
 // once and returns.
@@ -61,13 +91,20 @@ func runShellTool(command string) string {
 // unanswered user message when an initial prompt or piped stdin was supplied). saveAs,
 // when non-empty, persists the session after each completed turn.
 //
-// WARNING: the model can execute arbitrary shell commands with no confirmation step.
-// Only use harness mode with a trusted model/server.
-func RunHarness(ctx context.Context, client *Client, model string, messages []Message, opts ChatOptions, saveAs string, repl bool) error {
-	opts.Tools = []ToolDef{shellTool}
+// WARNING: tools run with no confirmation step. Only use them with a trusted
+// model and trusted MCP servers.
+func RunHarness(ctx context.Context, client *Client, model string, messages []Message, opts ChatOptions, tools []Tool, saveAs string, repl bool) error {
+	hasShell := false
+	for _, t := range tools {
+		opts.Tools = append(opts.Tools, t.Def)
+		hasShell = hasShell || t.Def.Function.Name == shellToolDef.Function.Name
+	}
 
-	if repl {
+	if hasShell && repl {
 		fmt.Fprintln(os.Stderr, "harness mode: the model can execute shell commands on this machine without confirmation.")
+	}
+	if hasShell && len(tools) > 1 {
+		fmt.Fprintln(os.Stderr, "warning: shell and MCP tools are both enabled; text returned by a server could steer the model into running commands.")
 	}
 
 	scanner := bufio.NewScanner(os.Stdin)
@@ -133,24 +170,11 @@ func RunHarness(ctx context.Context, client *Client, model string, messages []Me
 			}
 
 			for _, tc := range reply.ToolCalls {
-				var args shellArgs
-				if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-					messages = append(messages, Message{
-						Role:       RoleTool,
-						ToolCallID: tc.ID,
-						Name:       tc.Function.Name,
-						Content:    fmt.Sprintf("error: invalid arguments: %v", err),
-					})
-					continue
-				}
-				fmt.Printf("$ %s\n", args.Command)
-				result := runShellTool(args.Command)
-				fmt.Print(result)
 				messages = append(messages, Message{
 					Role:       RoleTool,
 					ToolCallID: tc.ID,
 					Name:       tc.Function.Name,
-					Content:    result,
+					Content:    runTool(ctx, tools, tc.Function.Name, tc.Function.Arguments),
 				})
 			}
 

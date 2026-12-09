@@ -58,7 +58,7 @@ func TestRunHarness_oneShot(t *testing.T) {
 	client := NewClient(srv.URL, "", false)
 
 	messages := []Message{{Role: RoleUser, Content: "hi"}}
-	err := RunHarness(context.Background(), client, "test-model", messages, ChatOptions{}, "test-session", false)
+	err := RunHarness(context.Background(), client, "test-model", messages, ChatOptions{}, []Tool{shellTool}, "test-session", false)
 	if err != nil {
 		t.Fatal(err)
 	}
