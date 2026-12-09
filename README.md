@@ -463,9 +463,11 @@ goshai -mcp github,jira               # REPL with tools from both
 
 When a tool returns structured content, goshai also saves it to a temporary file (mode 0600) and adds `[structuredContent saved to <path>]` to the result, so commands run in harness mode can read it instead of the model copying the JSON. Only the named servers are contacted. Tools are exposed as `server__tool`, and each call, plus any error it returns, is printed to stderr. Replies are not streamed. `-mcp` does not enable the shell tool unless `-H` is also given.
 
+**Servers that need local files.** Some servers never read your disk: their tools take a URL or an id of a file already in the server's storage, and uploading happens out of band (often the server hands back an upload descriptor). Combine `-H` and `-mcp` with a named prompt (`-p`) that spells out the steps: call the tool that prepares the upload, run your upload command on the `[structuredContent saved to <path>]` file, pass the returned id to the next tool, and download results with another command. Files then go straight between your disk and the server, never through the model's context.
+
 **⚠️ Warning:** tool calls run with no confirmation, including ones that change or delete data. With `-H` as well, text returned by a server could steer the model into running shell commands.
 
-Not supported: local (stdio) servers, OAuth login, MCP resources and prompts. Non-text results are omitted.
+Not supported: local (stdio) servers, MCP resources and prompts. Non-text results are omitted.
 
 ## Implementation notes
 
