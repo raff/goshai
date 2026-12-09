@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,5 +64,37 @@ func TestConnectMCPTools(t *testing.T) {
 	}
 	if _, err := ConnectMCPTools(ctx, []string{"missing"}, false); err == nil {
 		t.Error("expected error for unknown server")
+	}
+}
+
+func TestReceiveCode(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + ln.Addr().String()
+	done := make(chan error, 1)
+	go func() {
+		if _, err := http.Get(base + "/other?code=nope"); err != nil {
+			done <- err
+			return
+		}
+		_, err := http.Get(base + "/callback?code=abc&state=xyz")
+		done <- err
+	}()
+
+	res, err := receiveCode(context.Background(), ln, "/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Code != "abc" || res.State != "xyz" {
+		t.Errorf("got %+v", res)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := resultFrom(url.Values{"error": {"access_denied"}}); err == nil {
+		t.Error("expected an error for error=access_denied")
 	}
 }

@@ -132,7 +132,7 @@ Non-streaming only: tool calls need a complete response to parse, so harness mod
 
 ### `mcp.go`
 
-Uses the official `github.com/modelcontextprotocol/go-sdk` over Streamable HTTP; the SDK negotiates both the stateless (2026-07-28) and older protocol versions. Servers live in `mcp.yaml`, separate from `config.yaml` so its save paths don't have to round-trip them. `ConnectMCPTools` connects to each server named by `-mcp` (any failure is fatal), lists its tools and wraps them as `Tool`s (a result's `structuredContent` is sent too unless the text already mirrors it) named `server__tool`, sanitized to OpenAI's function-name rules. Configured headers are added by a custom `RoundTripper`, which wraps `debugTransport` under `-v`.
+Uses the official `github.com/modelcontextprotocol/go-sdk` over Streamable HTTP; the SDK negotiates both the stateless (2026-07-28) and older protocol versions. Servers live in `mcp.yaml`, separate from `config.yaml` so its save paths don't have to round-trip them. `ConnectMCPTools` connects to each server named by `-mcp` (any failure is fatal), lists its tools and wraps them as `Tool`s (a result's `structuredContent` is sent too unless the text already mirrors it) named `server__tool`, sanitized to OpenAI's function-name rules. Configured headers are added by a custom `RoundTripper`, which wraps `debugTransport` under `-v`. With `oauth:` the transport gets the SDK's `auth.AuthorizationCodeHandler` (discovery, DCR, PKCE), run on a 401; `mcp_oauth.go` supplies the code fetcher (a loopback listener, or a pasted redirect URL for non-loopback redirect URIs). The token is not persisted.
 
 ## OpenAI API notes
 

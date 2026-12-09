@@ -21,6 +21,7 @@ import (
 type MCPServer struct {
 	URL     string            `yaml:"url"`
 	Headers map[string]string `yaml:"headers"`
+	OAuth   *MCPOAuth         `yaml:"oauth"` // log in with OAuth instead of a static Authorization header
 }
 
 // LoadMCPServers reads mcp.yaml (name → server). A missing file is not an error.
@@ -104,11 +105,17 @@ func ConnectMCPTools(ctx context.Context, names []string, verbose bool) ([]Tool,
 		if !ok {
 			return nil, fmt.Errorf("server %q not found in mcp.yaml", name)
 		}
-		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		transport := &mcp.StreamableClientTransport{
 			Endpoint:             os.ExpandEnv(server.URL),
 			HTTPClient:           mcpHTTPClient(server, verbose),
 			DisableStandaloneSSE: true, // we never need server-initiated messages
-		}, nil)
+		}
+		if server.OAuth != nil {
+			if transport.OAuthHandler, err = newOAuthHandler(server.OAuth, verbose); err != nil {
+				return nil, fmt.Errorf("server %q: %w", name, err)
+			}
+		}
+		session, err := client.Connect(ctx, transport, nil)
 		if err != nil {
 			return nil, fmt.Errorf("server %q: %w", name, err)
 		}

@@ -1,0 +1,172 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+)
+
+// MCPOAuth configures the OAuth login (authorization code + PKCE, with dynamic
+// client registration) for an MCP server.
+type MCPOAuth struct {
+	// RedirectURI is where the authorization server sends the browser back. A
+	// loopback URI (http://localhost:PORT/path) is received by a local listener;
+	// any other URI (one whitelisted by the server, say) has to be pasted back.
+	RedirectURI string `yaml:"redirect_uri"`
+}
+
+const defaultRedirectURI = "http://localhost:3142/callback"
+
+// newOAuthHandler returns the handler the transport runs when the server answers
+// 401: it discovers the authorization server, registers goshai, opens the login
+// page and exchanges the code for a token.
+// ponytail: the token lives only in memory, so every run logs in again; persist
+// it under the config directory (and ask for refresh tokens, if the server
+// offers them) when that gets tedious.
+func newOAuthHandler(cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
+	redirect := cfg.RedirectURI
+	if redirect == "" {
+		redirect = defaultRedirectURI
+	}
+
+	client := &http.Client{}
+	if verbose {
+		client.Transport = &debugTransport{rt: http.DefaultTransport}
+	}
+
+	return auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
+		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
+			Metadata: &oauthex.ClientRegistrationMetadata{
+				ClientName:              "goshai",
+				RedirectURIs:            []string{redirect},
+				GrantTypes:              []string{"authorization_code"},
+				ResponseTypes:           []string{"code"},
+				TokenEndpointAuthMethod: "none", // public client, PKCE
+			},
+		},
+		RedirectURL:              redirect,
+		AuthorizationCodeFetcher: authorizationCodeFetcher(redirect),
+		Client:                   client,
+	})
+}
+
+// authorizationCodeFetcher opens the login page and returns the code the
+// authorization server sends back to redirect.
+func authorizationCodeFetcher(redirect string) auth.AuthorizationCodeFetcher {
+	return func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
+		u, err := url.Parse(redirect)
+		if err != nil {
+			return nil, fmt.Errorf("redirect_uri: %w", err)
+		}
+
+		if isLoopback(u) {
+			ln, err := net.Listen("tcp", u.Host)
+			if err != nil {
+				return nil, fmt.Errorf("redirect_uri: %w", err)
+			}
+			fmt.Fprintf(os.Stderr, "mcp: log in at %s\n", args.URL)
+			openBrowser(args.URL)
+			return receiveCode(ctx, ln, u.Path)
+		}
+
+		fmt.Fprintf(os.Stderr, "mcp: log in at %s\n", args.URL)
+		openBrowser(args.URL)
+		return pastedCode()
+	}
+}
+
+func isLoopback(u *url.URL) bool {
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// receiveCode serves the redirect on ln until the browser arrives at path.
+func receiveCode(ctx context.Context, ln net.Listener, path string) (*auth.AuthorizationResult, error) {
+	if path == "" {
+		path = "/"
+	}
+
+	results := make(chan url.Values, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case results <- r.URL.Query():
+		default: // already have one
+		}
+		fmt.Fprintln(w, "goshai: login complete, you can close this window.")
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	select {
+	case q := <-results:
+		return resultFrom(q)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// pastedCode asks for the URL the browser was redirected to, for a redirect URI
+// goshai cannot listen on.
+func pastedCode() (*auth.AuthorizationResult, error) {
+	in, err := os.Open("/dev/tty") // stdin may be the prompt
+	if err != nil {
+		in = os.Stdin
+	} else {
+		defer in.Close()
+	}
+
+	fmt.Fprint(os.Stderr, "mcp: after logging in, paste the URL your browser was redirected to: ")
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && line == "" {
+		return nil, fmt.Errorf("reading redirect URL: %w", err)
+	}
+	u, err := url.Parse(strings.TrimSpace(line))
+	if err != nil {
+		return nil, fmt.Errorf("redirect URL: %w", err)
+	}
+	return resultFrom(u.Query())
+}
+
+// resultFrom reads the authorization response from the redirect's query.
+func resultFrom(q url.Values) (*auth.AuthorizationResult, error) {
+	if e := q.Get("error"); e != "" {
+		return nil, fmt.Errorf("authorization failed: %s %s", e, q.Get("error_description"))
+	}
+	if q.Get("code") == "" {
+		return nil, errors.New("authorization failed: no code in the redirect")
+	}
+	return &auth.AuthorizationResult{Code: q.Get("code"), State: q.Get("state"), Iss: q.Get("iss")}, nil
+}
+
+// openBrowser tries to open url; the URL is also printed, so failure is fine.
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		return
+	}
+	cmd.Start()
+}

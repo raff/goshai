@@ -446,6 +446,15 @@ github:
 
 `url` and header values expand environment variables. Use `-v` to log the MCP requests and responses (the log includes your headers, tokens and all).
 
+For servers that require an OAuth login, add `oauth:` instead of an `Authorization` header. On the server's first 401, goshai discovers its authorization server, registers itself (dynamic client registration), opens the login page in your browser and receives the code on `redirect_uri` (default `http://localhost:3142/callback`). If the server only accepts a whitelisted, non-local redirect URI, set it here: goshai then asks you to paste the URL the browser ends up on. The token is kept in memory only, so each run logs in again.
+
+```yaml
+myserver:
+  url: https://example.com/mcp
+  oauth:
+    redirect_uri: http://localhost:3142/callback   # optional
+```
+
 ```bash
 goshai -mcp github "list my open pull requests"
 goshai -mcp github,jira               # REPL with tools from both
