@@ -111,7 +111,7 @@ func ConnectMCPTools(ctx context.Context, names []string, verbose bool) ([]Tool,
 			DisableStandaloneSSE: true, // we never need server-initiated messages
 		}
 		if server.OAuth != nil {
-			if transport.OAuthHandler, err = newOAuthHandler(server.OAuth, verbose); err != nil {
+			if transport.OAuthHandler, err = newOAuthHandler(name, server.OAuth, verbose); err != nil {
 				return nil, fmt.Errorf("server %q: %w", name, err)
 			}
 		}

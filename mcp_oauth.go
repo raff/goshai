@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"golang.org/x/oauth2"
 )
 
 // MCPOAuth configures the OAuth login (authorization code + PKCE, with dynamic
@@ -34,10 +35,9 @@ const defaultRedirectURI = "http://localhost:3142/callback"
 // newOAuthHandler returns the handler the transport runs when the server answers
 // 401: it discovers the authorization server, registers goshai, opens the login
 // page and exchanges the code for a token.
-// ponytail: the token lives only in memory, so every run logs in again; persist
-// it under the config directory (and ask for refresh tokens, if the server
-// offers them) when that gets tedious.
-func newOAuthHandler(cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
+// The token is saved per server (see tokenStore), so later runs reuse it and
+// refresh it without logging in again.
+func newOAuthHandler(name string, cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
 	redirect := cfg.RedirectURI
 	if redirect == "" {
 		redirect = defaultRedirectURI
@@ -51,13 +51,14 @@ func newOAuthHandler(cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
 	if verbose {
 		client.Transport = &debugTransport{rt: http.DefaultTransport}
 	}
+	store := tokenStore{path: tokenPath(name)}
 
 	return auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
 			Metadata: &oauthex.ClientRegistrationMetadata{
 				ClientName:              clientName,
 				RedirectURIs:            []string{redirect},
-				GrantTypes:              []string{"authorization_code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
 				ResponseTypes:           []string{"code"},
 				TokenEndpointAuthMethod: "none", // public client, PKCE
 			},
@@ -65,6 +66,10 @@ func newOAuthHandler(cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
 		RedirectURL:              redirect,
 		AuthorizationCodeFetcher: authorizationCodeFetcher(redirect),
 		Client:                   client,
+		InitialTokenSource:       store.load(client),
+		NewTokenSource: func(ctx context.Context, c *oauth2.Config, t *oauth2.Token) (oauth2.TokenSource, error) {
+			return store.source(ctx, c, t), nil
+		},
 	})
 }
 
