@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -171,9 +172,14 @@ func formatMCPResult(res *mcp.CallToolResult) string {
 			parts = append(parts, "[non-text content omitted]")
 		}
 	}
-	if len(parts) == 0 && res.StructuredContent != nil {
+	// Some servers put a generic text ("Request completed successfully") in
+	// content and the real result in structuredContent, so send both, unless the
+	// text already mirrors it (as the spec suggests).
+	if res.StructuredContent != nil {
 		if data, err := json.Marshal(res.StructuredContent); err == nil {
-			parts = append(parts, string(data))
+			if text := strings.Join(parts, "\n"); !jsonEqual(text, data) {
+				parts = append(parts, string(data))
+			}
 		}
 	}
 	out := strings.Join(parts, "\n")
@@ -181,4 +187,10 @@ func formatMCPResult(res *mcp.CallToolResult) string {
 		return "error: " + out
 	}
 	return out
+}
+
+// jsonEqual reports whether text is JSON equal to data.
+func jsonEqual(text string, data []byte) bool {
+	var a, b any
+	return json.Unmarshal([]byte(text), &a) == nil && json.Unmarshal(data, &b) == nil && reflect.DeepEqual(a, b)
 }
