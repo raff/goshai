@@ -608,7 +608,7 @@ func main() {
 
 	var tools []Tool
 	if len(mcpNames) > 0 {
-		tools, err = ConnectMCPTools(context.Background(), strings.Split(strings.Join(mcpNames, ","), ","))
+		tools, err = ConnectMCPTools(context.Background(), strings.Split(strings.Join(mcpNames, ","), ","), verbose)
 		if err != nil {
 			log.Fatal("mcp error: ", err)
 		}

@@ -444,7 +444,7 @@ github:
     Authorization: Bearer ${GITHUB_TOKEN}
 ```
 
-`url` and header values expand environment variables.
+`url` and header values expand environment variables. Use `-v` to log the MCP requests and responses (the log includes your headers, tokens and all).
 
 ```bash
 goshai -mcp github "list my open pull requests"

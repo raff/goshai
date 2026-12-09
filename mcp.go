@@ -44,14 +44,37 @@ func LoadMCPServers() (map[string]MCPServer, error) {
 
 // headerTransport adds the configured headers to every request. The SDK only
 // follows same-origin redirects, so they are not sent to another host.
-type headerTransport map[string]string
+type headerTransport struct {
+	headers map[string]string // already expanded
+	rt      http.RoundTripper
+}
 
 func (h headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
-	for k, v := range h {
-		req.Header.Set(k, os.ExpandEnv(v))
+	for k, v := range h.headers {
+		req.Header.Set(k, v)
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	return h.rt.RoundTrip(req)
+}
+
+// mcpHTTPClient sends the server's headers and, when verbose, logs the traffic.
+// An unset variable expands to nothing, so it is reported: the server would
+// otherwise just reject the request.
+func mcpHTTPClient(server MCPServer, verbose bool) *http.Client {
+	h := headerTransport{headers: map[string]string{}, rt: http.DefaultTransport}
+	if verbose {
+		h.rt = &debugTransport{rt: h.rt} // inside, so the log includes the headers
+	}
+	for k, v := range server.Headers {
+		h.headers[k] = os.Expand(v, func(name string) string {
+			value, ok := os.LookupEnv(name)
+			if !ok {
+				fmt.Fprintf(os.Stderr, "warning: mcp header %s: environment variable %q is not set\n", k, name)
+			}
+			return value
+		})
+	}
+	return &http.Client{Transport: h}
 }
 
 // invalidToolChars matches characters not allowed in an OpenAI function name.
@@ -65,7 +88,7 @@ func mcpToolName(server, tool string) string {
 
 // ConnectMCPTools connects to each named server and returns its tools. Sessions
 // stay open for the life of the process.
-func ConnectMCPTools(ctx context.Context, names []string) ([]Tool, error) {
+func ConnectMCPTools(ctx context.Context, names []string, verbose bool) ([]Tool, error) {
 	servers, err := LoadMCPServers()
 	if err != nil {
 		return nil, err
@@ -82,7 +105,7 @@ func ConnectMCPTools(ctx context.Context, names []string) ([]Tool, error) {
 		}
 		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 			Endpoint:             os.ExpandEnv(server.URL),
-			HTTPClient:           &http.Client{Transport: headerTransport(server.Headers)},
+			HTTPClient:           mcpHTTPClient(server, verbose),
 			DisableStandaloneSSE: true, // we never need server-initiated messages
 		}, nil)
 		if err != nil {

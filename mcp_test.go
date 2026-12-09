@@ -45,7 +45,7 @@ func TestConnectMCPTools(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	tools, err := ConnectMCPTools(ctx, []string{"local"})
+	tools, err := ConnectMCPTools(ctx, []string{"local"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestConnectMCPTools(t *testing.T) {
 			t.Errorf("%s %s = %q, want error", name, args, got)
 		}
 	}
-	if _, err := ConnectMCPTools(ctx, []string{"missing"}); err == nil {
+	if _, err := ConnectMCPTools(ctx, []string{"missing"}, false); err == nil {
 		t.Error("expected error for unknown server")
 	}
 }
