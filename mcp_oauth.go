@@ -24,6 +24,9 @@ type MCPOAuth struct {
 	// loopback URI (http://localhost:PORT/path) is received by a local listener;
 	// any other URI (one whitelisted by the server, say) has to be pasted back.
 	RedirectURI string `yaml:"redirect_uri"`
+	// ClientName is sent at registration (default "goshai"). Some servers only
+	// register client names they know.
+	ClientName string `yaml:"client_name"`
 }
 
 const defaultRedirectURI = "http://localhost:3142/callback"
@@ -39,6 +42,10 @@ func newOAuthHandler(cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
 	if redirect == "" {
 		redirect = defaultRedirectURI
 	}
+	clientName := cfg.ClientName
+	if clientName == "" {
+		clientName = "goshai"
+	}
 
 	client := &http.Client{}
 	if verbose {
@@ -48,7 +55,7 @@ func newOAuthHandler(cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
 	return auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
 			Metadata: &oauthex.ClientRegistrationMetadata{
-				ClientName:              "goshai",
+				ClientName:              clientName,
 				RedirectURIs:            []string{redirect},
 				GrantTypes:              []string{"authorization_code"},
 				ResponseTypes:           []string{"code"},
