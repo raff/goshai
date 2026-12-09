@@ -163,6 +163,8 @@ func mcpRunner(session *mcp.ClientSession, fullName, toolName string) func(conte
 		out := formatMCPResult(res)
 		if res.IsError {
 			fmt.Fprintf(os.Stderr, "mcp: %s tool %s\n", fullName, out)
+		} else if path := saveStructured(res.StructuredContent); path != "" {
+			out += "\n[structuredContent saved to " + path + "]"
 		}
 		return out
 	}
@@ -194,6 +196,31 @@ func formatMCPResult(res *mcp.CallToolResult) string {
 		return "error: " + out
 	}
 	return out
+}
+
+// saveStructured writes a tool's structured result to a temporary file (mode
+// 0600) and returns its path, or "" if there is none. Commands run by the model
+// can read the file instead of the model copying the JSON by hand, which it
+// gets wrong for large values.
+// ponytail: files are left in the OS temp dir; clean them up if they pile up.
+func saveStructured(v any) string {
+	if v == nil {
+		return ""
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	f, err := os.CreateTemp("", "goshai-mcp-*.json")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		os.Remove(f.Name())
+		return ""
+	}
+	return f.Name()
 }
 
 // jsonEqual reports whether text is JSON equal to data.

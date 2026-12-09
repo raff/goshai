@@ -98,3 +98,18 @@ func TestReceiveCode(t *testing.T) {
 		t.Error("expected an error for error=access_denied")
 	}
 }
+
+func TestSaveStructured(t *testing.T) {
+	if saveStructured(nil) != "" {
+		t.Fatal("nil should not be saved")
+	}
+	path := saveStructured(map[string]any{"result": map[string]any{"repo:size": 3}})
+	defer os.Remove(path)
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != `{"result":{"repo:size":3}}` {
+		t.Fatalf("got %q, %v", data, err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+}
