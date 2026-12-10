@@ -28,13 +28,19 @@ type MCPOAuth struct {
 	// ClientName is sent at registration (default "goshai"). Some servers only
 	// register client names they know.
 	ClientName string `yaml:"client_name"`
+	// ClientID and ClientSecret identify an app registered with the
+	// authorization server beforehand, for servers that do not support
+	// dynamic registration (GitHub, say). Both expand $VAR, so the secret can
+	// stay out of the file; it is never saved with the token.
+	ClientID     string `yaml:"client_id"`
+	ClientSecret string `yaml:"client_secret"`
 }
 
 const defaultRedirectURI = "http://localhost:3142/callback"
 
 // newOAuthHandler returns the handler the transport runs when the server answers
-// 401: it discovers the authorization server, registers goshai, opens the login
-// page and exchanges the code for a token.
+// 401: it discovers the authorization server, registers goshai (unless cfg names
+// a registered client), opens the login page and exchanges the code for a token.
 // The token is saved per server (see tokenStore), so later runs reuse it and
 // refresh it without logging in again.
 func newOAuthHandler(name string, cfg *MCPOAuth, verbose bool) (auth.OAuthHandler, error) {
@@ -51,9 +57,23 @@ func newOAuthHandler(name string, cfg *MCPOAuth, verbose bool) (auth.OAuthHandle
 	if verbose {
 		client.Transport = &debugTransport{rt: http.DefaultTransport}
 	}
-	store := tokenStore{path: tokenPath(name)}
+	clientID := expandEnv("client_id", cfg.ClientID)
+	clientSecret := expandEnv("client_secret", cfg.ClientSecret)
+	if clientSecret != "" && clientID == "" {
+		return nil, errors.New("oauth: client_secret needs client_id")
+	}
+	var preregistered *oauthex.ClientCredentials
+	if clientID != "" {
+		preregistered = &oauthex.ClientCredentials{ClientID: clientID}
+		if clientSecret != "" {
+			preregistered.ClientSecretAuth = &oauthex.ClientSecretAuth{ClientSecret: clientSecret}
+		}
+	}
+
+	store := tokenStore{path: tokenPath(name), clientID: clientID, clientSecret: clientSecret}
 
 	return auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
+		PreregisteredClient: preregistered,
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
 			Metadata: &oauthex.ClientRegistrationMetadata{
 				ClientName:              clientName,
@@ -70,6 +90,17 @@ func newOAuthHandler(name string, cfg *MCPOAuth, verbose bool) (auth.OAuthHandle
 		NewTokenSource: func(ctx context.Context, c *oauth2.Config, t *oauth2.Token) (oauth2.TokenSource, error) {
 			return store.source(ctx, c, t), nil
 		},
+	})
+}
+
+// expandEnv expands $VAR in an oauth setting, reporting unset variables.
+func expandEnv(field, v string) string {
+	return os.Expand(v, func(name string) string {
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "warning: mcp oauth %s: environment variable %q is not set\n", field, name)
+		}
+		return value
 	})
 }
 

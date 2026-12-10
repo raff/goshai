@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,5 +60,47 @@ func TestTokenStore(t *testing.T) {
 	}
 	if store.load(http.DefaultClient) != nil {
 		t.Fatal("load after removal should be nil")
+	}
+}
+
+// TestTokenStoreSecret refreshes a saved token for a registered client, adding
+// back the configured secret, which is never written to the file.
+func TestTokenStoreSecret(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Form.Get("client_id") != "cid" || r.Form.Get("client_secret") != "shh" {
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"error":"invalid_client"}`)
+			return
+		}
+		fmt.Fprint(w, `{"access_token":"a2","token_type":"bearer","refresh_token":"r2","expires_in":3600}`)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "x.json")
+	cfg := &oauth2.Config{ClientID: "cid", ClientSecret: "shh", Endpoint: oauth2.Endpoint{TokenURL: srv.URL, AuthStyle: oauth2.AuthStyleInParams}}
+	expired := &oauth2.Token{AccessToken: "a1", RefreshToken: "r1", Expiry: time.Now().Add(-time.Hour)}
+	tokenStore{path: path}.source(t.Context(), cfg, expired)
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "shh") {
+		t.Fatalf("secret saved: %s", data)
+	}
+
+	store := tokenStore{path: path, clientID: "cid", clientSecret: "shh"}
+	if tok, err := store.load(http.DefaultClient).Token(); err != nil || tok.AccessToken != "a2" {
+		t.Fatalf("refresh: %v %v", tok, err)
+	}
+}
+
+func TestOAuthClientConfig(t *testing.T) {
+	home := t.TempDir() // keep away from the real config directory
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	if _, err := newOAuthHandler("x", &MCPOAuth{ClientSecret: "s"}, false); err == nil {
+		t.Error("client_secret without client_id: want error")
+	}
+	t.Setenv("TEST_GOSHAI_SECRET", "shh")
+	if _, err := newOAuthHandler("x", &MCPOAuth{ClientID: "cid", ClientSecret: "${TEST_GOSHAI_SECRET}"}, false); err != nil {
+		t.Errorf("registered client: %v", err)
 	}
 }

@@ -456,6 +456,16 @@ myserver:
     client_name: goshai                            # optional: name sent at registration
 ```
 
+Some servers, such as GitHub's, don't support dynamic client registration. For those, register an OAuth app yourself (on GitHub: Settings → Developer settings → OAuth Apps) with the callback URL `http://localhost:3142/callback` (it must match `redirect_uri`), and set its `client_id` and `client_secret`. Both expand `${VAR}`, so the secret can stay in the environment. The secret is never saved with the token; it is read from the config each run, so the token can still be refreshed.
+
+```yaml
+github:
+  url: https://api.githubcopilot.com/mcp/
+  oauth:
+    client_id: Ov23li...
+    client_secret: ${GH_CLIENT_SECRET}
+```
+
 ```bash
 goshai -mcp github "list my open pull requests"
 goshai -mcp github,jira               # REPL with tools from both

@@ -35,6 +35,10 @@ type savedToken struct {
 // it changes, and loads it on the next run.
 type tokenStore struct {
 	path string
+	// clientID and clientSecret are the configured registered client, if any:
+	// the secret is added back to a saved token for that client, so it can be
+	// refreshed.
+	clientID, clientSecret string
 }
 
 // load returns a token source for the saved token, or nil (log in) if there
@@ -52,6 +56,9 @@ func (s tokenStore) load(client *http.Client) oauth2.TokenSource {
 		return nil
 	}
 	cfg := &oauth2.Config{ClientID: saved.ClientID, Endpoint: oauth2.Endpoint{TokenURL: saved.TokenURL, AuthStyle: saved.AuthStyle}}
+	if s.clientID != "" && s.clientID == saved.ClientID {
+		cfg.ClientSecret = s.clientSecret
+	}
 	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, client)
 	return s.source(ctx, cfg, saved.Token)
 }
