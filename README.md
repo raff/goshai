@@ -435,13 +435,23 @@ Harness mode uses the OpenAI Chat Completions "tools" (function-calling) mechani
 
 ## MCP servers
 
-`-mcp` offers the tools of remote MCP servers (Streamable HTTP) to the model. Define them in `mcp.yaml`, in the same directory as `config.yaml`:
+`-mcp` offers the tools of MCP servers to the model: remote ones (Streamable HTTP) and local ones (stdio). Define them in `mcp.yaml`, in the same directory as `config.yaml`:
 
 ```yaml
 github:
   url: https://example.com/mcp
   headers:                              # optional
     Authorization: Bearer ${GITHUB_TOKEN}
+```
+
+**Local servers.** Set `command` (and optional `args` and `env`) instead of `url`: goshai starts the server as a subprocess, talks MCP over its stdin/stdout, and the server exits when goshai does. `env` is added to goshai's environment. `command`, `args` and `env` values expand environment variables, but no shell runs them, so write `$HOME` rather than `~`. The server's stderr is shown only with `-v`. `headers` and `oauth` apply only to `url` servers.
+
+```yaml
+files:
+  command: npx
+  args: [-y, "@modelcontextprotocol/server-filesystem", "${HOME}/work"]
+  env:                                  # optional
+    LOG_LEVEL: warn
 ```
 
 `meta` (optional) is sent as `params._meta` on every tool call, for servers that expect extra metadata there, e.g. an `openai/subject: <uuid>` for anonymous access. `url`, header values and string `meta` values expand environment variables, once, when goshai connects: to use a short-lived token (`Authorization: Bearer ${MY_TOKEN}`), restart goshai with a fresh one when it expires. Use `-v` to log the MCP requests and responses (the log includes your headers, tokens and all).
@@ -475,9 +485,9 @@ When a tool returns structured content, goshai also saves it to a temporary file
 
 **Servers that need local files.** Some servers never read your disk: their tools take a URL or an id of a file already in the server's storage, and uploading happens out of band (often the server hands back an upload descriptor). Combine `-H` and `-mcp` with a named prompt (`-p`) that spells out the steps: call the tool that prepares the upload, run your upload command on the `[structuredContent saved to <path>]` file, pass the returned id to the next tool, and download results with another command. Files then go straight between your disk and the server, never through the model's context.
 
-**⚠️ Warning:** tool calls run with no confirmation, including ones that change or delete data. With `-H` as well, text returned by a server could steer the model into running shell commands.
+**⚠️ Warning:** tool calls run with no confirmation, including ones that change or delete data. A local server runs with your user's permissions. With `-H` as well, text returned by a server could steer the model into running shell commands.
 
-Not supported: local (stdio) servers, MCP resources and prompts. Non-text results are omitted.
+Not supported: MCP resources and prompts. Non-text results are omitted.
 
 ## Implementation notes
 

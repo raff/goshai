@@ -15,6 +15,79 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// TestMain lets the test binary act as a local (stdio) MCP server for
+// TestConnectMCPCommand.
+func TestMain(m *testing.M) {
+	if os.Getenv("GOSHAI_TEST_STDIO_SERVER") == "1" {
+		server := mcp.NewServer(&mcp.Implementation{Name: "stdio", Version: "1"}, nil)
+		type in struct {
+			Text string `json:"text"`
+		}
+		mcp.AddTool(server, &mcp.Tool{Name: "echo"}, func(_ context.Context, _ *mcp.CallToolRequest, args in) (*mcp.CallToolResult, any, error) {
+			text := fmt.Sprintf("echo: %s %s %s", args.Text, os.Args[1], os.Getenv("GOSHAI_TEST_GREETING"))
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+		})
+		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestConnectMCPCommand(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setTempConfigHome(t)
+	t.Setenv("MCP_TEST_EXE", exe)
+	t.Setenv("MCP_TEST_ARG", "arg1")
+	t.Setenv("MCP_TEST_NAME", "world")
+	dir, err := configDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	yml := `stdio:
+  command: ${MCP_TEST_EXE}
+  args: ["${MCP_TEST_ARG}"]
+  env:
+    GOSHAI_TEST_STDIO_SERVER: "1"
+    GOSHAI_TEST_GREETING: hello ${MCP_TEST_NAME}
+both:
+  url: http://localhost:1/mcp
+  command: x
+cmdheaders:
+  command: x
+  headers:
+    A: b
+`
+	if err := os.WriteFile(filepath.Join(dir, "mcp.yaml"), []byte(yml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	tools, err := ConnectMCPTools(ctx, []string{"stdio"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 || tools[0].Def.Function.Name != "stdio__echo" {
+		t.Fatalf("unexpected tools: %+v", tools)
+	}
+	if got := runTool(ctx, tools, "stdio__echo", `{"text":"hi"}`); got != "echo: hi arg1 hello world" {
+		t.Errorf("call = %q", got)
+	}
+	for _, name := range []string{"both", "cmdheaders"} {
+		if _, err := ConnectMCPTools(ctx, []string{name}, false); err == nil {
+			t.Errorf("%s: expected config error", name)
+		}
+	}
+}
+
 func TestConnectMCPTools(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
 	type in struct {

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -17,9 +18,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// MCPServer is one remote server entry in mcp.yaml.
+// MCPServer is one server entry in mcp.yaml: a remote one (url) or a local
+// one started as a subprocess that speaks MCP on stdin/stdout (command).
 type MCPServer struct {
 	URL     string            `yaml:"url"`
+	Command string            `yaml:"command"`
+	Args    []string          `yaml:"args"`
+	Env     map[string]string `yaml:"env"` // added to goshai's environment, for command
 	Headers map[string]string `yaml:"headers"`
 	OAuth   *MCPOAuth         `yaml:"oauth"` // log in with OAuth instead of a static Authorization header
 	Meta    map[string]any    `yaml:"meta"`  // sent as params._meta on every tools/call
@@ -106,15 +111,9 @@ func ConnectMCPTools(ctx context.Context, names []string, verbose bool) ([]Tool,
 		if !ok {
 			return nil, fmt.Errorf("server %q not found in mcp.yaml", name)
 		}
-		transport := &mcp.StreamableClientTransport{
-			Endpoint:             os.ExpandEnv(server.URL),
-			HTTPClient:           mcpHTTPClient(server, verbose),
-			DisableStandaloneSSE: true, // we never need server-initiated messages
-		}
-		if server.OAuth != nil {
-			if transport.OAuthHandler, err = newOAuthHandler(name, server.OAuth, verbose); err != nil {
-				return nil, fmt.Errorf("server %q: %w", name, err)
-			}
+		transport, err := mcpTransport(name, server, verbose)
+		if err != nil {
+			return nil, fmt.Errorf("server %q: %w", name, err)
 		}
 		session, err := client.Connect(ctx, transport, nil)
 		if err != nil {
@@ -155,6 +154,64 @@ func ConnectMCPTools(ctx context.Context, names []string, verbose bool) ([]Tool,
 		}
 	}
 	return tools, nil
+}
+
+// mcpTransport picks the transport for a server entry: a subprocess for
+// command, Streamable HTTP for url.
+func mcpTransport(name string, server MCPServer, verbose bool) (mcp.Transport, error) {
+	switch {
+	case server.Command != "" && server.URL != "":
+		return nil, errors.New("set either url or command, not both")
+	case server.Command != "":
+		if len(server.Headers) > 0 || server.OAuth != nil {
+			return nil, errors.New("headers and oauth apply only to url servers")
+		}
+		return &mcp.CommandTransport{Command: mcpCommand(name, server, verbose)}, nil
+	case server.URL == "":
+		return nil, errors.New("url or command is required")
+	}
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             os.ExpandEnv(server.URL),
+		HTTPClient:           mcpHTTPClient(server, verbose),
+		DisableStandaloneSSE: true, // we never need server-initiated messages
+	}
+	if server.OAuth != nil {
+		var err error
+		if transport.OAuthHandler, err = newOAuthHandler(name, server.OAuth, verbose); err != nil {
+			return nil, err
+		}
+	}
+	return transport, nil
+}
+
+// mcpCommand builds the subprocess for a local server. command, args and env
+// values expand environment variables (no shell, so no ~ or globs). The
+// server's stderr is shown only with -v. The process ends when goshai exits
+// and its stdin closes.
+func mcpCommand(name string, server MCPServer, verbose bool) *exec.Cmd {
+	args := make([]string, len(server.Args))
+	for i, a := range server.Args {
+		args[i] = os.ExpandEnv(a)
+	}
+	cmd := exec.Command(os.ExpandEnv(server.Command), args...)
+	if len(server.Env) > 0 {
+		cmd.Env = os.Environ()
+		for k, v := range server.Env {
+			cmd.Env = append(cmd.Env, k+"="+os.ExpandEnv(v))
+		}
+	}
+	if verbose {
+		cmd.Stderr = &prefixWriter{prefix: "mcp " + name + ": "}
+	}
+	return cmd
+}
+
+// prefixWriter copies a subprocess's output to stderr, prefixing each write.
+type prefixWriter struct{ prefix string }
+
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	fmt.Fprintf(os.Stderr, "%s%s", w.prefix, p)
+	return len(p), nil
 }
 
 func mcpRunner(session *mcp.ClientSession, fullName, toolName string, meta mcp.Meta) func(context.Context, string) string {
