@@ -22,6 +22,7 @@ type MCPServer struct {
 	URL     string            `yaml:"url"`
 	Headers map[string]string `yaml:"headers"`
 	OAuth   *MCPOAuth         `yaml:"oauth"` // log in with OAuth instead of a static Authorization header
+	Meta    map[string]any    `yaml:"meta"`  // sent as params._meta on every tools/call
 }
 
 // LoadMCPServers reads mcp.yaml (name → server). A missing file is not an error.
@@ -119,6 +120,16 @@ func ConnectMCPTools(ctx context.Context, names []string, verbose bool) ([]Tool,
 		if err != nil {
 			return nil, fmt.Errorf("server %q: %w", name, err)
 		}
+		var meta mcp.Meta
+		if len(server.Meta) > 0 {
+			meta = mcp.Meta{}
+			for k, v := range server.Meta {
+				if s, ok := v.(string); ok {
+					v = os.ExpandEnv(s)
+				}
+				meta[k] = v
+			}
+		}
 
 		for t, err := range session.Tools(ctx, nil) {
 			if err != nil {
@@ -139,14 +150,14 @@ func ConnectMCPTools(ctx context.Context, names []string, verbose bool) ([]Tool,
 					Type:     "function",
 					Function: ToolFunctionDef{Name: fullName, Description: t.Description, Parameters: schema},
 				},
-				Run: mcpRunner(session, fullName, t.Name),
+				Run: mcpRunner(session, fullName, t.Name, meta),
 			})
 		}
 	}
 	return tools, nil
 }
 
-func mcpRunner(session *mcp.ClientSession, fullName, toolName string) func(context.Context, string) string {
+func mcpRunner(session *mcp.ClientSession, fullName, toolName string, meta mcp.Meta) func(context.Context, string) string {
 	return func(ctx context.Context, arguments string) string {
 		if strings.TrimSpace(arguments) == "" {
 			arguments = "{}"
@@ -155,7 +166,7 @@ func mcpRunner(session *mcp.ClientSession, fullName, toolName string) func(conte
 			return "error: invalid arguments: not valid JSON"
 		}
 		fmt.Fprintf(os.Stderr, "mcp: %s %s\n", fullName, arguments)
-		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: json.RawMessage(arguments)})
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Meta: meta, Name: toolName, Arguments: json.RawMessage(arguments)})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mcp: %s request failed: %v\n", fullName, err)
 			return fmt.Sprintf("error: %v", err)

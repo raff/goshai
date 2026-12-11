@@ -444,7 +444,7 @@ github:
     Authorization: Bearer ${GITHUB_TOKEN}
 ```
 
-`url` and header values expand environment variables. Use `-v` to log the MCP requests and responses (the log includes your headers, tokens and all).
+`meta` (optional) is sent as `params._meta` on every tool call, for servers that expect extra metadata there, e.g. an `openai/subject: <uuid>` for anonymous access. `url`, header values and string `meta` values expand environment variables, once, when goshai connects: to use a short-lived token (`Authorization: Bearer ${MY_TOKEN}`), restart goshai with a fresh one when it expires. Use `-v` to log the MCP requests and responses (the log includes your headers, tokens and all).
 
 For servers that require an OAuth login, add `oauth:` instead of an `Authorization` header. On the server's first 401, goshai discovers its authorization server, registers itself (dynamic client registration), opens the login page in your browser and receives the code on `redirect_uri` (default `http://localhost:3142/callback`). If the server only accepts a whitelisted, non-local redirect URI, set it here: goshai then asks you to paste the URL the browser ends up on. Some servers only register client names they know; set `client_name` for those. The token is saved in `mcp-tokens/<server>.json` in the goshai config directory (mode 0600) and refreshed when it expires, so you log in again only when the refresh token expires or is revoked. Delete the file to force a new login.
 

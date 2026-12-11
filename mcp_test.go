@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,8 +20,9 @@ func TestConnectMCPTools(t *testing.T) {
 	type in struct {
 		Text string `json:"text"`
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "echo.text"}, func(_ context.Context, _ *mcp.CallToolRequest, args in) (*mcp.CallToolResult, any, error) {
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + args.Text}}}, nil, nil
+	mcp.AddTool(server, &mcp.Tool{Name: "echo.text"}, func(_ context.Context, req *mcp.CallToolRequest, args in) (*mcp.CallToolResult, any, error) {
+		text := fmt.Sprintf("echo: %s %v", args.Text, req.Params.Meta["openai/subject"])
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	})
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +36,7 @@ func TestConnectMCPTools(t *testing.T) {
 
 	setTempConfigHome(t)
 	t.Setenv("MCP_TEST_TOKEN", "secret")
+	t.Setenv("MCP_TEST_SUBJECT", "s-123")
 	dir, err := configDir()
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +44,7 @@ func TestConnectMCPTools(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	yml := "local:\n  url: " + ts.URL + "\n  headers:\n    Authorization: Bearer ${MCP_TEST_TOKEN}\n"
+	yml := "local:\n  url: " + ts.URL + "\n  headers:\n    Authorization: Bearer ${MCP_TEST_TOKEN}\n  meta:\n    openai/subject: ${MCP_TEST_SUBJECT}\n"
 	if err := os.WriteFile(filepath.Join(dir, "mcp.yaml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +57,7 @@ func TestConnectMCPTools(t *testing.T) {
 	if len(tools) != 1 || tools[0].Def.Function.Name != "local__echo_text" {
 		t.Fatalf("unexpected tools: %+v", tools)
 	}
-	if got := runTool(ctx, tools, "local__echo_text", `{"text":"hi"}`); got != "echo: hi" {
+	if got := runTool(ctx, tools, "local__echo_text", `{"text":"hi"}`); got != "echo: hi s-123" {
 		t.Errorf("call = %q", got)
 	}
 	for name, args := range map[string]string{"local__echo_text": `{bad`, "nope": `{}`} {
